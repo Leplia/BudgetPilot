@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+// Контракт authservice для других сервисов.
+package budget.auth.v1;
+
+option java_multiple_files = true;
+option java_package = "org.budget.grpc.auth";
+option java_outer_classname = "AuthProto";
+
+service AuthService {
+  // Пользователи пачкой: имена и аватары участников групп (вызывает groupservice).
+  rpc GetUsersByIds (GetUsersByIdsRequest) returns (GetUsersByIdsResponse);
+}
+
+message GetUsersByIdsRequest {
+  repeated string user_ids = 1;
+}
+
+message UserSummary {
+  string id = 1;
+  string first_name = 2;
+  string last_name = 3;
+  string email = 4;
+  string avatar_color = 5;
+  // Базовая валюта пользователя (ISO 4217) — в ней создаётся личный счёт.
+  string base_currency = 6;
+}
+
+message GetUsersByIdsResponse {
+  repeated UserSummary users = 1;
+}

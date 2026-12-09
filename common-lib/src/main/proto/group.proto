@@ -1,0 +1,73 @@
+syntax = "proto3";
+
+// Контракт groupservice для других сервисов: роли участников — главная проверка прав.
+package budget.group.v1;
+
+option java_multiple_files = true;
+option java_package = "org.budget.grpc.group";
+option java_outer_classname = "GroupProto";
+
+service GroupService {
+  // Роль и месячный лимит участника. NOT_FOUND, если пользователь не состоит в группе (вызывает transactionservice).
+  rpc CheckMembership (CheckMembershipRequest) returns (MembershipResponse);
+  // Название, валюта и настройки группы (вызывает transactionservice: доходы разрешены, группа не в архиве).
+  rpc GetGroupInfo (GetGroupInfoRequest) returns (GroupInfo);
+  // Группы пользователя (вызывает transactionservice для «моих» операций и запросов).
+  rpc ListUserGroupIds (UserRequest) returns (GroupIdList);
+  // Группы пользователя с ролью (вызывает authservice перед удалением аккаунта).
+  rpc ListUserMemberships (UserRequest) returns (MembershipList);
+}
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  LEADER = 1;
+  PARENT = 2;
+  CHILD = 3;
+}
+
+message CheckMembershipRequest {
+  string group_id = 1;
+  string user_id = 2;
+}
+
+message MembershipResponse {
+  Role role = 1;
+  // Сумма строкой (BigDecimal), пусто — лимита нет.
+  optional string monthly_limit = 2;
+}
+
+message GetGroupInfoRequest {
+  string group_id = 1;
+}
+
+message GroupInfo {
+  string id = 1;
+  string name = 2;
+  string currency = 3;
+  string owner_id = 4;
+  // false — группа только тратит, доходы не принимаются.
+  bool has_income = 5;
+  // Группа в архиве: только чтение.
+  bool archived = 6;
+  // Личный счёт пользователя.
+  bool personal = 7;
+}
+
+message UserRequest {
+  string user_id = 1;
+}
+
+message GroupIdList {
+  repeated string group_ids = 1;
+}
+
+message UserMembership {
+  string group_id = 1;
+  Role role = 2;
+  // Личный счёт: в нём пользователь всегда лидер, но это не мешает удалить аккаунт.
+  bool personal = 3;
+}
+
+message MembershipList {
+  repeated UserMembership memberships = 1;
+}

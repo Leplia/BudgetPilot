@@ -1,0 +1,3 @@
+org.budget.commonaudit.audit.JpaAuditingConfig
+org.budget.commonaudit.kafka.KafkaEventsAutoConfiguration
+org.budget.commonaudit.web.RequestIdAutoConfiguration

@@ -1,0 +1,12 @@
+**/target
+**/.env
+**/node_modules
+frontend
+.git
+.idea
+1
+**/dist
+donk
+theend
+_tmpshots
+*.sql

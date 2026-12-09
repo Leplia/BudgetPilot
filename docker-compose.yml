@@ -1,0 +1,182 @@
+# Весь стек: docker compose up --build
+# Фронт — http://localhost:3000, REST-шлюз — http://localhost:8000
+# Секреты (POSTGRES_USER, POSTGRES_PASSWORD, JWT_SECRET) берутся из .env в корне (шаблон — .env.example).
+#
+# Связи сервисов:
+#   клиент → apigateway (REST, JWT + проверка сессии в authservice)
+#   transactionservice → groupservice, groupservice → authservice, authservice → groupservice — gRPC
+#   события group.* и user.* — Kafka; сессии и кэши — Redis
+
+x-spring-service: &spring-service
+  restart: unless-stopped
+  env_file:
+    - ./.env
+  mem_limit: 512m
+  depends_on: &spring-deps
+    postgres-init:
+      condition: service_completed_successfully
+    kafka:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+x-java-opts: &java-opts "-Xmx256m -Xss512k -XX:+UseSerialGC"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: budget-postgres
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    environment:
+      POSTGRES_DB: authservice
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d authservice"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Создаёт базы groupservice и transactionservice, если их нет
+  postgres-init:
+    image: postgres:17-alpine
+    env_file:
+      - ./.env
+    volumes:
+      - ./docker/create-databases.sql:/create-databases.sql:ro
+    entrypoint: ["sh", "-c", "PGPASSWORD=$$POSTGRES_PASSWORD psql -h postgres -U $$POSTGRES_USER -d postgres -v ON_ERROR_STOP=1 -f /create-databases.sql"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Kafka в режиме KRaft (без ZooKeeper), один брокер
+  kafka:
+    image: apache/kafka:3.9.1
+    container_name: budget-kafka
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: "-Xmx384m -Xms384m"
+    mem_limit: 768m
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  # Redis: активные сессии (authservice) и кэши (groupservice, transactionservice)
+  redis:
+    image: redis:7-alpine
+    container_name: budget-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    mem_limit: 128m
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  authservice:
+    <<: *spring-service
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: authservice
+    image: budgetpilot/authservice:latest
+    container_name: budget-authservice
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: *java-opts
+      FRONTEND_URL: http://localhost:3000
+      GROUP_GRPC_ADDRESS: groupservice:9091
+
+  groupservice:
+    <<: *spring-service
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: groupservice
+    image: budgetpilot/groupservice:latest
+    container_name: budget-groupservice
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: *java-opts
+      AUTH_GRPC_ADDRESS: authservice:9090
+
+  transactionservice:
+    <<: *spring-service
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: transactionservice
+    image: budgetpilot/transactionservice:latest
+    container_name: budget-transactionservice
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: *java-opts
+      GROUP_GRPC_ADDRESS: groupservice:9091
+
+  # Единственный сервис, открытый наружу (кроме фронта)
+  apigateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE: apigateway
+    image: budgetpilot/apigateway:latest
+    container_name: budget-apigateway
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    mem_limit: 512m
+    environment:
+      JAVA_TOOL_OPTIONS: *java-opts
+      AUTH_SERVICE_URL: http://authservice:8080
+      GROUP_SERVICE_URL: http://groupservice:8081
+      TRANSACTION_SERVICE_URL: http://transactionservice:8082
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:5173
+    ports:
+      - "8000:8000"
+    depends_on:
+      - authservice
+      - groupservice
+      - transactionservice
+
+  frontend:
+    build:
+      context: ./frontend
+    image: budgetpilot/frontend:latest
+    container_name: budget-frontend
+    restart: unless-stopped
+    mem_limit: 64m
+    ports:
+      - "3000:80"
+    depends_on:
+      - apigateway
+
+volumes:
+  postgres_data:
+  kafka_data:
+  redis_data:
